@@ -372,7 +372,7 @@ fn percent_key(dict: CFDictionaryRef, key: &str) -> Option<f64> {
     }
 }
 
-fn stats_percent(stats: CFDictionaryRef) -> Option<f64> {
+fn stats_overall_percent(stats: CFDictionaryRef) -> Option<f64> {
     for key in [
         "Device Utilization %",
         "Device Utilization",
@@ -389,11 +389,14 @@ fn stats_percent(stats: CFDictionaryRef) -> Option<f64> {
         if (0.0..=100.0).contains(&raw) {
             return Some(raw);
         }
-        if raw > 100.0 {
+        if raw > 100.0 && raw <= 4_294_967_295.0 {
             return Some((raw / 4_294_967_295.0) * 100.0);
         }
     }
+    None
+}
 
+fn stats_stage_percent(stats: CFDictionaryRef) -> Option<f64> {
     let mut stage: Option<f64> = None;
     for key in [
         "Renderer Utilization %",
@@ -437,7 +440,7 @@ fn accelerator_stats(service: u32) -> Option<CFDictionaryRef> {
     }
 }
 
-fn read_registry_gpu_percent() -> Option<f64> {
+fn read_registry_gpu_percent(stage_only: bool) -> Option<f64> {
     let matching = unsafe { IOServiceMatching(c"IOAccelerator".as_ptr()) };
     if matching.is_null() {
         return None;
@@ -455,7 +458,12 @@ fn read_registry_gpu_percent() -> Option<f64> {
             break;
         }
         if let Some(stats) = accelerator_stats(service) {
-            if let Some(value) = stats_percent(stats) {
+            let value = if stage_only {
+                stats_stage_percent(stats)
+            } else {
+                stats_overall_percent(stats)
+            };
+            if let Some(value) = value {
                 peak = Some(peak.unwrap_or(0.0).max(value));
             }
             unsafe { CFRelease(stats) };
@@ -480,14 +488,17 @@ impl GpuSampler {
     }
 
     fn read(&mut self) -> Option<f64> {
-        if let Some(value) = read_registry_gpu_percent() {
+        if let Some(value) = read_registry_gpu_percent(false) {
             return Some(value.clamp(0.0, 100.0));
         }
         if !self.report_tried {
             self.report_tried = true;
             self.report = IoReportGpu::open();
         }
-        self.report.as_mut().and_then(IoReportGpu::sample)
+        if let Some(value) = self.report.as_mut().and_then(IoReportGpu::sample) {
+            return Some(value);
+        }
+        read_registry_gpu_percent(true).map(|value| value.clamp(0.0, 100.0))
     }
 }
 
@@ -547,17 +558,24 @@ impl IoReportGpu {
                 std::ptr::null(),
             )
         };
-        if !subscribed.is_null() {
-            unsafe { CFRelease(subscribed) };
-        }
-        if subscription.is_null() {
-            unsafe { CFRelease(channels) };
+        // CreateSamples must use the subscribed channel dictionary, not the copy passed in.
+        if subscription.is_null() || subscribed.is_null() {
+            unsafe {
+                if !subscription.is_null() {
+                    CFRelease(subscription);
+                }
+                if !subscribed.is_null() {
+                    CFRelease(subscribed);
+                }
+                CFRelease(channels);
+            }
             return None;
         }
+        unsafe { CFRelease(channels) };
         let mut sampler = Self {
             api,
             subscription: subscription as usize,
-            channels: channels as usize,
+            channels: subscribed as usize,
             previous: 0,
         };
         let _ = sampler.sample();
