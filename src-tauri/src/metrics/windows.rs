@@ -1,131 +1,62 @@
-use serde::Serialize;
+use super::{CpuTimes, Platform};
 use std::collections::HashMap;
-use std::sync::Mutex;
-use std::time::Instant;
 
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Metrics {
-    pub download_bps: f64,
-    pub upload_bps: f64,
-    pub cpu: f64,
-    pub gpu: Option<f64>,
-    pub memory: f64,
-}
-
-pub struct Sampler {
-    inner: Mutex<Inner>,
-}
-
-struct Inner {
-    last_at: Option<Instant>,
-    last_cpu: Option<CpuTimes>,
-    last_net: Option<(u64, u64)>,
+pub struct WindowsPlatform {
     gpu: GpuQuery,
 }
 
-#[derive(Clone, Copy)]
-struct CpuTimes {
-    idle: u64,
-    kernel: u64,
-    user: u64,
-}
-
-impl Sampler {
+impl WindowsPlatform {
     pub fn new() -> Self {
-        let mut gpu = GpuQuery::open();
-        gpu.prime();
         Self {
-            inner: Mutex::new(Inner {
-                last_at: Some(Instant::now()),
-                last_cpu: read_cpu_times(),
-                last_net: read_net_octets(),
-                gpu,
-            }),
-        }
-    }
-
-    pub fn sample(&self) -> Metrics {
-        let mut inner = self.inner.lock().expect("sampler");
-        let now = Instant::now();
-        let elapsed = inner
-            .last_at
-            .map(|t| now.duration_since(t).as_secs_f64())
-            .unwrap_or(1.0)
-            .max(0.2);
-
-        let cpu_now = read_cpu_times();
-        let cpu = match (inner.last_cpu, cpu_now) {
-            (Some(prev), Some(cur)) => cpu_percent(prev, cur),
-            _ => 0.0,
-        };
-
-        let net_now = read_net_octets();
-        let (download_bps, upload_bps) = match (inner.last_net, net_now) {
-            (Some((prev_in, prev_out)), Some((cur_in, cur_out))) => (
-                cur_in.saturating_sub(prev_in) as f64 / elapsed,
-                cur_out.saturating_sub(prev_out) as f64 / elapsed,
-            ),
-            _ => (0.0, 0.0),
-        };
-
-        let gpu = inner.gpu.read();
-        let memory = read_memory_percent();
-
-        inner.last_at = Some(now);
-        inner.last_cpu = cpu_now;
-        inner.last_net = net_now;
-
-        Metrics {
-            download_bps,
-            upload_bps,
-            cpu,
-            gpu,
-            memory,
+            gpu: GpuQuery::open(),
         }
     }
 }
 
-fn cpu_percent(prev: CpuTimes, cur: CpuTimes) -> f64 {
-    let idle = cur.idle.saturating_sub(prev.idle);
-    let kernel = cur.kernel.saturating_sub(prev.kernel);
-    let user = cur.user.saturating_sub(prev.user);
-    let total = kernel + user;
-    if total == 0 {
-        return 0.0;
+impl Platform for WindowsPlatform {
+    fn cpu_times(&mut self) -> Option<CpuTimes> {
+        read_cpu_times()
     }
-    let busy = total.saturating_sub(idle);
-    ((busy as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+
+    fn memory_percent(&mut self) -> f64 {
+        read_memory_percent()
+    }
+
+    fn net_octets(&mut self) -> Option<(u64, u64)> {
+        read_net_octets()
+    }
+
+    fn gpu_percent(&mut self) -> Option<f64> {
+        self.gpu.read()
+    }
 }
 
-#[cfg(windows)]
 fn filetime_u64(ft: windows::Win32::Foundation::FILETIME) -> u64 {
     ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64
 }
 
-#[cfg(windows)]
 fn read_cpu_times() -> Option<CpuTimes> {
     use windows::Win32::Foundation::FILETIME;
     use windows::Win32::System::Threading::GetSystemTimes;
+
     let mut idle = FILETIME::default();
     let mut kernel = FILETIME::default();
     let mut user = FILETIME::default();
     unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.ok()?;
+
+    let idle = filetime_u64(idle);
+    let kernel = filetime_u64(kernel);
+    let user = filetime_u64(user);
+    // Kernel time includes idle time.
     Some(CpuTimes {
-        idle: filetime_u64(idle),
-        kernel: filetime_u64(kernel),
-        user: filetime_u64(user),
+        idle,
+        busy: kernel.saturating_add(user).saturating_sub(idle),
     })
 }
 
-#[cfg(not(windows))]
-fn read_cpu_times() -> Option<CpuTimes> {
-    None
-}
-
-#[cfg(windows)]
 fn read_memory_percent() -> f64 {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
     let mut status = MEMORYSTATUSEX {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
@@ -136,12 +67,6 @@ fn read_memory_percent() -> f64 {
     status.dwMemoryLoad as f64
 }
 
-#[cfg(not(windows))]
-fn read_memory_percent() -> f64 {
-    0.0
-}
-
-#[cfg(windows)]
 fn read_net_octets() -> Option<(u64, u64)> {
     use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
     use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
@@ -173,64 +98,38 @@ fn read_net_octets() -> Option<(u64, u64)> {
     Some((inbound, outbound))
 }
 
-#[cfg(not(windows))]
-fn read_net_octets() -> Option<(u64, u64)> {
-    None
-}
-
 struct GpuQuery {
-    #[cfg(windows)]
     query: Option<isize>,
-    #[cfg(windows)]
     counter: Option<isize>,
     available: bool,
 }
 
 impl GpuQuery {
     fn open() -> Self {
-        #[cfg(windows)]
-        {
-            match open_gpu_query() {
-                Some((query, counter)) => Self {
-                    query: Some(query.0 as isize),
-                    counter: Some(counter.0 as isize),
-                    available: true,
-                },
-                None => Self {
-                    query: None,
-                    counter: None,
-                    available: false,
-                },
-            }
+        match open_gpu_query() {
+            Some((query, counter)) => Self {
+                query: Some(query.0 as isize),
+                counter: Some(counter.0 as isize),
+                available: true,
+            },
+            None => Self {
+                query: None,
+                counter: None,
+                available: false,
+            },
         }
-        #[cfg(not(windows))]
-        {
-            Self { available: false }
-        }
-    }
-
-    fn prime(&mut self) {
-        let _ = self.read();
     }
 
     fn read(&mut self) -> Option<f64> {
         if !self.available {
             return None;
         }
-        #[cfg(windows)]
-        {
-            let query = windows::Win32::System::Performance::PDH_HQUERY(self.query? as *mut _);
-            let counter = windows::Win32::System::Performance::PDH_HCOUNTER(self.counter? as *mut _);
-            read_gpu_percent(query, counter)
-        }
-        #[cfg(not(windows))]
-        {
-            None
-        }
+        let query = windows::Win32::System::Performance::PDH_HQUERY(self.query? as *mut _);
+        let counter = windows::Win32::System::Performance::PDH_HCOUNTER(self.counter? as *mut _);
+        read_gpu_percent(query, counter)
     }
 }
 
-#[cfg(windows)]
 fn open_gpu_query() -> Option<(
     windows::Win32::System::Performance::PDH_HQUERY,
     windows::Win32::System::Performance::PDH_HCOUNTER,
@@ -239,8 +138,7 @@ fn open_gpu_query() -> Option<(
     use windows::Win32::System::Performance::{PdhAddEnglishCounterW, PdhOpenQueryW};
 
     let mut query = windows::Win32::System::Performance::PDH_HQUERY::default();
-    let status = unsafe { PdhOpenQueryW(None, 0, &mut query) };
-    if status != 0 {
+    if unsafe { PdhOpenQueryW(None, 0, &mut query) } != 0 {
         return None;
     }
     let mut counter = windows::Win32::System::Performance::PDH_HCOUNTER::default();
@@ -261,7 +159,6 @@ fn open_gpu_query() -> Option<(
     Some((query, counter))
 }
 
-#[cfg(windows)]
 fn read_gpu_percent(
     query: windows::Win32::System::Performance::PDH_HQUERY,
     counter: windows::Win32::System::Performance::PDH_HCOUNTER,
@@ -275,8 +172,7 @@ fn read_gpu_percent(
     const PDH_CSTATUS_VALID_DATA: u32 = 0;
     const PDH_CSTATUS_NEW_DATA: u32 = 1;
 
-    let status = unsafe { PdhCollectQueryData(query) };
-    if status != 0 {
+    if unsafe { PdhCollectQueryData(query) } != 0 {
         return None;
     }
 
@@ -292,7 +188,6 @@ fn read_gpu_percent(
         )
     };
     if status != PDH_MORE_DATA || buffer_size == 0 {
-        // No instances means the counter exists but nothing is readable.
         if item_count == 0 && status == 0 {
             return Some(0.0);
         }
@@ -344,16 +239,16 @@ fn read_gpu_percent(
         return None;
     }
 
-    let peak = engines
-        .values()
-        .copied()
-        .fold(0.0_f64, f64::max)
-        .clamp(0.0, 100.0);
-    Some(peak)
+    Some(
+        engines
+            .values()
+            .copied()
+            .fold(0.0_f64, f64::max)
+            .clamp(0.0, 100.0),
+    )
 }
 
 fn engine_key(instance: &str) -> String {
-    // pid_123_luid_0x00000000_0x000049f5_phys_0_eng_0_engtype_3D
     if let Some(idx) = instance.find("_luid_") {
         instance[idx + 1..].to_string()
     } else {

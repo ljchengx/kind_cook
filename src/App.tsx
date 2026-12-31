@@ -38,52 +38,57 @@ function formatSpeed(bps: number): { value: string; unit: string } {
 function Ring({
   value,
   color,
+  label,
 }: {
   value: number | null;
   color: string;
+  label: string;
 }) {
-  const size = 46;
-  const stroke = 3.2;
-  const radius = 16.5;
+  const size = 54;
+  const stroke = 3.4;
+  const radius = 20;
   const circumference = 2 * Math.PI * radius;
   const pct = value == null ? 0 : Math.max(0, Math.min(100, value));
   const dash = (pct / 100) * circumference;
 
   return (
-    <svg className="ring" width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-      <circle
-        cx={size / 2}
-        cy={size / 2}
-        r={radius}
-        fill="none"
-        stroke="var(--track)"
-        strokeWidth={stroke}
-      />
-      {value != null && pct > 0 ? (
+    <div className="meter">
+      <svg className="ring" width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
         <circle
           cx={size / 2}
           cy={size / 2}
           r={radius}
           fill="none"
-          stroke={color}
+          stroke="var(--track)"
           strokeWidth={stroke}
-          strokeLinecap="round"
-          strokeDasharray={`${dash} ${circumference - dash}`}
-          transform={`rotate(-90 ${size / 2} ${size / 2})`}
         />
-      ) : null}
-      {value != null ? (
-        <text
-          x="50%"
-          y="50%"
-          textAnchor="middle"
-          dominantBaseline="central"
-          className="ring-value"
-        >
-          {Math.round(pct)}
-        </text>
-      ) : null}
-    </svg>
+        {value != null && pct > 0 ? (
+          <circle
+            cx={size / 2}
+            cy={size / 2}
+            r={radius}
+            fill="none"
+            stroke={color}
+            strokeWidth={stroke}
+            strokeLinecap="round"
+            strokeDasharray={`${dash} ${circumference - dash}`}
+            transform={`rotate(-90 ${size / 2} ${size / 2})`}
+          />
+        ) : null}
+        {value != null ? (
+          <text
+            x="50%"
+            y="50%"
+            textAnchor="middle"
+            dominantBaseline="central"
+            className="ring-value"
+          >
+            {Math.round(pct)}
+          </text>
+        ) : null}
+      </svg>
+      <span className="meter-label">{label}</span>
+    </div>
   );
 }
 
@@ -138,15 +143,15 @@ export default function App() {
           <span className="download-unit">{down.unit}</span>
         </div>
         <div className="upload" data-tauri-drag-region>
-          <span className="upload-arrow">↑</span>
+          <span className="upload-mark">上行</span>
           <span className="upload-value">{up.value}</span>
           <span className="upload-unit">{up.unit}</span>
         </div>
       </section>
       <section className="rings" data-tauri-drag-region>
-        <Ring value={metrics.cpu} color="var(--cpu)" />
-        <Ring value={metrics.gpu} color="var(--gpu)" />
-        <Ring value={metrics.memory} color="var(--memory)" />
+        <Ring value={metrics.cpu} color="var(--cpu)" label="CPU" />
+        <Ring value={metrics.gpu} color="var(--gpu)" label="GPU" />
+        <Ring value={metrics.memory} color="var(--memory)" label="内存" />
       </section>
     </main>
   );
