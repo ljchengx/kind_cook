@@ -6,6 +6,7 @@ pub struct MacPlatform {
     net_in: u64,
     net_out: u64,
     net_ready: bool,
+    gpu: GpuSampler,
 }
 
 impl MacPlatform {
@@ -14,6 +15,7 @@ impl MacPlatform {
             net_in: 0,
             net_out: 0,
             net_ready: false,
+            gpu: GpuSampler::new(),
         }
     }
 }
@@ -43,7 +45,7 @@ impl Platform for MacPlatform {
     }
 
     fn gpu_percent(&mut self) -> Option<f64> {
-        read_gpu_percent()
+        self.gpu.read()
     }
 }
 
@@ -232,6 +234,7 @@ type CFMutableDictionaryRef = *mut c_void;
 type CFIndex = isize;
 
 const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+const K_CF_NUMBER_SINT32: CFIndex = 3;
 const K_CF_NUMBER_SINT64: CFIndex = 4;
 const K_CF_NUMBER_FLOAT64: CFIndex = 6;
 
@@ -243,10 +246,26 @@ extern "C" {
         encoding: u32,
     ) -> CFStringRef;
     fn CFDictionaryGetValue(dict: CFDictionaryRef, key: *const c_void) -> *const c_void;
+    fn CFDictionaryGetCount(dict: CFDictionaryRef) -> CFIndex;
+    fn CFDictionaryCreateMutableCopy(
+        alloc: CFAllocatorRef,
+        capacity: CFIndex,
+        dict: CFDictionaryRef,
+    ) -> CFMutableDictionaryRef;
+    fn CFArrayGetCount(array: CFTypeRef) -> CFIndex;
+    fn CFArrayGetValueAtIndex(array: CFTypeRef, index: CFIndex) -> *const c_void;
+    fn CFArrayGetTypeID() -> usize;
+    fn CFStringGetCString(
+        string: CFStringRef,
+        buffer: *mut c_char,
+        buffer_size: CFIndex,
+        encoding: u32,
+    ) -> u8;
     fn CFGetTypeID(cf: CFTypeRef) -> usize;
     fn CFDictionaryGetTypeID() -> usize;
     fn CFNumberGetTypeID() -> usize;
     fn CFNumberGetValue(number: *const c_void, the_type: CFIndex, value_ptr: *mut c_void) -> u8;
+    fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
     fn CFRelease(cf: CFTypeRef);
 }
 
@@ -266,6 +285,12 @@ extern "C" {
         allocator: CFAllocatorRef,
         options: u32,
     ) -> CFTypeRef;
+    fn IORegistryEntryCreateCFProperties(
+        entry: u32,
+        properties: *mut CFMutableDictionaryRef,
+        allocator: CFAllocatorRef,
+        options: u32,
+    ) -> c_int;
 }
 
 fn cf_string(text: &str) -> Option<CFStringRef> {
@@ -285,33 +310,134 @@ fn dict_number(dict: CFDictionaryRef, key: &str) -> Option<f64> {
     if value.is_null() || unsafe { CFGetTypeID(value) } != unsafe { CFNumberGetTypeID() } {
         return None;
     }
-    let mut number = 0f64;
-    let ok = unsafe {
-        CFNumberGetValue(
-            value,
-            K_CF_NUMBER_FLOAT64,
-            &mut number as *mut f64 as *mut c_void,
-        )
-    };
-    if ok != 0 {
-        return Some(number);
+    for number_type in [K_CF_NUMBER_FLOAT64, K_CF_NUMBER_SINT64, K_CF_NUMBER_SINT32] {
+        if number_type == K_CF_NUMBER_FLOAT64 {
+            let mut number = 0f64;
+            let ok = unsafe {
+                CFNumberGetValue(
+                    value,
+                    number_type,
+                    &mut number as *mut f64 as *mut c_void,
+                )
+            };
+            if ok != 0 && number.is_finite() {
+                return Some(number);
+            }
+        } else if number_type == K_CF_NUMBER_SINT32 {
+            let mut whole = 0i32;
+            let ok = unsafe {
+                CFNumberGetValue(
+                    value,
+                    number_type,
+                    &mut whole as *mut i32 as *mut c_void,
+                )
+            };
+            if ok != 0 {
+                return Some(f64::from(whole));
+            }
+        } else {
+            let mut whole = 0i64;
+            let ok = unsafe {
+                CFNumberGetValue(
+                    value,
+                    number_type,
+                    &mut whole as *mut i64 as *mut c_void,
+                )
+            };
+            if ok != 0 {
+                return Some(whole as f64);
+            }
+        }
     }
-    let mut whole = 0i64;
-    let ok = unsafe {
-        CFNumberGetValue(
-            value,
-            K_CF_NUMBER_SINT64,
-            &mut whole as *mut i64 as *mut c_void,
-        )
-    };
-    if ok != 0 {
-        Some(whole as f64)
+    None
+}
+
+fn dict_value(dict: CFDictionaryRef, key: &str) -> Option<CFTypeRef> {
+    let key_ref = cf_string(key)?;
+    let value = unsafe { CFDictionaryGetValue(dict, key_ref) };
+    unsafe { CFRelease(key_ref) };
+    if value.is_null() {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+fn percent_key(dict: CFDictionaryRef, key: &str) -> Option<f64> {
+    let value = dict_number(dict, key)?;
+    if (0.0..=100.0).contains(&value) {
+        Some(value)
     } else {
         None
     }
 }
 
-fn read_gpu_percent() -> Option<f64> {
+fn stats_percent(stats: CFDictionaryRef) -> Option<f64> {
+    for key in [
+        "Device Utilization %",
+        "Device Utilization",
+        "GPU Activity(%)",
+        "GPU Activity",
+    ] {
+        if let Some(value) = percent_key(stats, key) {
+            return Some(value);
+        }
+    }
+
+    // Intel publishes a raw 32-bit busy counter under this name.
+    if let Some(raw) = dict_number(stats, "GPU Core Utilization") {
+        if (0.0..=100.0).contains(&raw) {
+            return Some(raw);
+        }
+        if raw > 100.0 {
+            return Some((raw / 4_294_967_295.0) * 100.0);
+        }
+    }
+
+    let mut stage: Option<f64> = None;
+    for key in [
+        "Renderer Utilization %",
+        "Renderer Utilization",
+        "Tiler Utilization %",
+        "Tiler Utilization",
+    ] {
+        if let Some(value) = percent_key(stats, key) {
+            stage = Some(stage.unwrap_or(0.0).max(value));
+        }
+    }
+    stage
+}
+
+fn accelerator_stats(service: u32) -> Option<CFDictionaryRef> {
+    let key = cf_string("PerformanceStatistics")?;
+    let stats = unsafe { IORegistryEntryCreateCFProperty(service, key, std::ptr::null(), 0) };
+    unsafe { CFRelease(key) };
+    if !stats.is_null() && unsafe { CFGetTypeID(stats) } == unsafe { CFDictionaryGetTypeID() } {
+        return Some(stats);
+    }
+    if !stats.is_null() {
+        unsafe { CFRelease(stats) };
+    }
+
+    let mut props: CFMutableDictionaryRef = std::ptr::null_mut();
+    let kr = unsafe { IORegistryEntryCreateCFProperties(service, &mut props, std::ptr::null(), 0) };
+    if kr != KERN_SUCCESS || props.is_null() {
+        return None;
+    }
+    let nested = dict_value(props, "PerformanceStatistics");
+    let found = nested.filter(|value| unsafe { CFGetTypeID(*value) } == unsafe { CFDictionaryGetTypeID() });
+    if let Some(value) = found {
+        // Keep the nested dictionary alive after the parent properties are released.
+        unsafe { CFRetain(value) };
+        unsafe { CFRelease(props) };
+        Some(value)
+    } else {
+        unsafe { CFRelease(props) };
+        None
+    }
+}
+
+fn read_registry_gpu_percent() -> Option<f64> {
     let matching = unsafe { IOServiceMatching(c"IOAccelerator".as_ptr()) };
     if matching.is_null() {
         return None;
@@ -322,30 +448,273 @@ fn read_gpu_percent() -> Option<f64> {
         return None;
     }
 
-    let key = cf_string("PerformanceStatistics")?;
     let mut peak: Option<f64> = None;
     loop {
         let service = unsafe { IOIteratorNext(iterator) };
         if service == 0 {
             break;
         }
-        let stats = unsafe { IORegistryEntryCreateCFProperty(service, key, std::ptr::null(), 0) };
-        unsafe { IOObjectRelease(service) };
-        if stats.is_null() {
-            continue;
+        if let Some(stats) = accelerator_stats(service) {
+            if let Some(value) = stats_percent(stats) {
+                peak = Some(peak.unwrap_or(0.0).max(value));
+            }
+            unsafe { CFRelease(stats) };
         }
-        if unsafe { CFGetTypeID(stats) } == unsafe { CFDictionaryGetTypeID() } {
-            let value = dict_number(stats, "Device Utilization %")
-                .or_else(|| dict_number(stats, "GPU Activity(%)"));
-            if let Some(value) = value {
-                peak = Some(peak.unwrap_or(0.0).max(value.clamp(0.0, 100.0)));
+        unsafe { IOObjectRelease(service) };
+    }
+    unsafe { IOObjectRelease(iterator) };
+    peak
+}
+
+struct GpuSampler {
+    report: Option<IoReportGpu>,
+    report_tried: bool,
+}
+
+impl GpuSampler {
+    fn new() -> Self {
+        Self {
+            report: None,
+            report_tried: false,
+        }
+    }
+
+    fn read(&mut self) -> Option<f64> {
+        if let Some(value) = read_registry_gpu_percent() {
+            return Some(value.clamp(0.0, 100.0));
+        }
+        if !self.report_tried {
+            self.report_tried = true;
+            self.report = IoReportGpu::open();
+        }
+        self.report.as_mut().and_then(IoReportGpu::sample)
+    }
+}
+
+struct IoReportApi {
+    copy_channels: unsafe extern "C" fn(CFStringRef, CFStringRef, u64, u64, u64) -> CFDictionaryRef,
+    create_subscription: unsafe extern "C" fn(
+        *mut c_void,
+        CFMutableDictionaryRef,
+        *mut CFMutableDictionaryRef,
+        u64,
+        CFTypeRef,
+    ) -> *mut c_void,
+    create_samples:
+        unsafe extern "C" fn(*mut c_void, CFMutableDictionaryRef, CFTypeRef) -> CFDictionaryRef,
+    create_delta: unsafe extern "C" fn(CFDictionaryRef, CFDictionaryRef, CFTypeRef) -> CFDictionaryRef,
+    channel_group: unsafe extern "C" fn(CFDictionaryRef) -> CFStringRef,
+    channel_subgroup: unsafe extern "C" fn(CFDictionaryRef) -> CFStringRef,
+    channel_name: unsafe extern "C" fn(CFDictionaryRef) -> CFStringRef,
+    state_count: unsafe extern "C" fn(CFDictionaryRef) -> i32,
+    state_name: unsafe extern "C" fn(CFDictionaryRef, i32) -> CFStringRef,
+    state_residency: unsafe extern "C" fn(CFDictionaryRef, i32) -> i64,
+}
+
+struct IoReportGpu {
+    api: IoReportApi,
+    subscription: usize,
+    channels: usize,
+    previous: usize,
+}
+
+impl IoReportGpu {
+    fn open() -> Option<Self> {
+        let api = load_ioreport()?;
+        let group = cf_string("GPU Stats")?;
+        let subgroup = cf_string("GPU Performance States")?;
+        let copied = unsafe { (api.copy_channels)(group, subgroup, 0, 0, 0) };
+        unsafe {
+            CFRelease(group);
+            CFRelease(subgroup);
+        }
+        if copied.is_null() {
+            return None;
+        }
+        let count = unsafe { CFDictionaryGetCount(copied) };
+        let channels = unsafe { CFDictionaryCreateMutableCopy(std::ptr::null(), count, copied) };
+        unsafe { CFRelease(copied) };
+        if channels.is_null() {
+            return None;
+        }
+        let mut subscribed: CFMutableDictionaryRef = std::ptr::null_mut();
+        let subscription = unsafe {
+            (api.create_subscription)(
+                std::ptr::null_mut(),
+                channels,
+                &mut subscribed,
+                0,
+                std::ptr::null(),
+            )
+        };
+        if !subscribed.is_null() {
+            unsafe { CFRelease(subscribed) };
+        }
+        if subscription.is_null() {
+            unsafe { CFRelease(channels) };
+            return None;
+        }
+        let mut sampler = Self {
+            api,
+            subscription: subscription as usize,
+            channels: channels as usize,
+            previous: 0,
+        };
+        let _ = sampler.sample();
+        Some(sampler)
+    }
+
+    fn sample(&mut self) -> Option<f64> {
+        let current = unsafe {
+            (self.api.create_samples)(
+                self.subscription as *mut c_void,
+                self.channels as CFMutableDictionaryRef,
+                std::ptr::null(),
+            )
+        };
+        if current.is_null() {
+            return None;
+        }
+        if self.previous == 0 {
+            self.previous = current as usize;
+            return None;
+        }
+        let delta = unsafe {
+            (self.api.create_delta)(
+                self.previous as CFDictionaryRef,
+                current,
+                std::ptr::null(),
+            )
+        };
+        unsafe { CFRelease(self.previous as CFTypeRef) };
+        self.previous = current as usize;
+        if delta.is_null() {
+            return None;
+        }
+        let percent = gpu_percent_from_delta(&self.api, delta);
+        unsafe { CFRelease(delta) };
+        percent
+    }
+}
+
+impl Drop for IoReportGpu {
+    fn drop(&mut self) {
+        unsafe {
+            if self.previous != 0 {
+                CFRelease(self.previous as CFTypeRef);
+            }
+            if self.channels != 0 {
+                CFRelease(self.channels as CFTypeRef);
+            }
+            if self.subscription != 0 {
+                CFRelease(self.subscription as CFTypeRef);
             }
         }
-        unsafe { CFRelease(stats) };
+    }
+}
+
+fn gpu_percent_from_delta(api: &IoReportApi, delta: CFDictionaryRef) -> Option<f64> {
+    let channels = dict_value(delta, "IOReportChannels")?;
+    if unsafe { CFGetTypeID(channels) } != unsafe { CFArrayGetTypeID() } {
+        return None;
+    }
+    let count = unsafe { CFArrayGetCount(channels) };
+    for index in 0..count {
+        let item = unsafe { CFArrayGetValueAtIndex(channels, index) };
+        if item.is_null() {
+            continue;
+        }
+        let group = cf_to_string(unsafe { (api.channel_group)(item) });
+        let subgroup = cf_to_string(unsafe { (api.channel_subgroup)(item) });
+        let name = cf_to_string(unsafe { (api.channel_name)(item) });
+        if group.as_deref() != Some("GPU Stats")
+            || subgroup.as_deref() != Some("GPU Performance States")
+            || name.as_deref() != Some("GPUPH")
+        {
+            continue;
+        }
+        let states = unsafe { (api.state_count)(item) };
+        if states <= 0 {
+            continue;
+        }
+        let mut total = 0i64;
+        let mut idle = 0i64;
+        for state in 0..states {
+            let residency = unsafe { (api.state_residency)(item, state) }.max(0);
+            total += residency;
+            let label = cf_to_string(unsafe { (api.state_name)(item, state) }).unwrap_or_default();
+            if label == "IDLE" || label == "OFF" || label == "DOWN" {
+                idle += residency;
+            }
+        }
+        if total > 0 {
+            let busy = (total - idle).max(0) as f64;
+            return Some(((busy / total as f64) * 100.0).clamp(0.0, 100.0));
+        }
+    }
+    None
+}
+
+fn cf_to_string(value: CFStringRef) -> Option<String> {
+    if value.is_null() {
+        return None;
+    }
+    let mut buffer = [0 as c_char; 128];
+    let ok = unsafe {
+        CFStringGetCString(
+            value,
+            buffer.as_mut_ptr(),
+            buffer.len() as CFIndex,
+            K_CF_STRING_ENCODING_UTF8,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let text = unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) };
+    Some(text.to_string_lossy().into_owned())
+}
+
+fn load_ioreport() -> Option<IoReportApi> {
+    let path = CString::new("/usr/lib/libIOReport.dylib").ok()?;
+    let handle = unsafe { dlopen(path.as_ptr(), 1) };
+    if handle.is_null() {
+        return None;
     }
     unsafe {
-        CFRelease(key);
-        IOObjectRelease(iterator);
+        Some(IoReportApi {
+            copy_channels: std::mem::transmute(dlsym_required(handle, "IOReportCopyChannelsInGroup")?),
+            create_subscription: std::mem::transmute(dlsym_required(
+                handle,
+                "IOReportCreateSubscription",
+            )?),
+            create_samples: std::mem::transmute(dlsym_required(handle, "IOReportCreateSamples")?),
+            create_delta: std::mem::transmute(dlsym_required(handle, "IOReportCreateSamplesDelta")?),
+            channel_group: std::mem::transmute(dlsym_required(handle, "IOReportChannelGetGroup")?),
+            channel_subgroup: std::mem::transmute(dlsym_required(
+                handle,
+                "IOReportChannelGetSubGroup",
+            )?),
+            channel_name: std::mem::transmute(dlsym_required(handle, "IOReportChannelGetChannelName")?),
+            state_count: std::mem::transmute(dlsym_required(handle, "IOReportStateGetCount")?),
+            state_name: std::mem::transmute(dlsym_required(handle, "IOReportStateGetNameForIndex")?),
+            state_residency: std::mem::transmute(dlsym_required(handle, "IOReportStateGetResidency")?),
+        })
     }
-    peak
+}
+
+fn dlsym_required(handle: *mut c_void, name: &str) -> Option<*mut c_void> {
+    let symbol = CString::new(name).ok()?;
+    let pointer = unsafe { dlsym(handle, symbol.as_ptr()) };
+    if pointer.is_null() {
+        None
+    } else {
+        Some(pointer)
+    }
+}
+
+#[link(name = "System", kind = "dylib")]
+extern "C" {
+    fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
 }
