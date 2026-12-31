@@ -1,0 +1,109 @@
+:root {
+  --navy: #071525;
+  --glass: rgba(7, 21, 37, 0.92);
+  --numbers: #d7eef8;
+  --download: #8fd4ee;
+  --upload: #e14b9a;
+  --cpu: #8fd4ee;
+  --gpu: #e14b9a;
+  --memory: #b7d7ea;
+  --track: #16324a;
+  --edge: rgba(143, 212, 238, 0.22);
+}
+
+* {
+  box-sizing: border-box;
+  user-select: none;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  width: 180px;
+  height: 180px;
+  background: transparent;
+  overflow: hidden;
+}
+
+.glass {
+  width: 180px;
+  height: 180px;
+  padding: 16px 10px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background:
+    linear-gradient(180deg, rgba(143, 212, 238, 0.08), transparent 42%),
+    var(--glass);
+  border: 1px solid var(--edge);
+  box-shadow: inset 0 1px 0 rgba(215, 238, 248, 0.16);
+  color: var(--numbers);
+  font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
+
+.speeds {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding-top: 6px;
+}
+
+.download {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  line-height: 1;
+}
+
+.download-value {
+  color: var(--download);
+  font-size: 34px;
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+}
+
+.download-unit {
+  color: var(--numbers);
+  font-size: 11px;
+  font-weight: 500;
+  opacity: 0.86;
+}
+
+.upload {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  color: var(--upload);
+  line-height: 1;
+}
+
+.upload-arrow {
+  font-size: 11px;
+}
+
+.upload-value {
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.upload-unit {
+  font-size: 10px;
+  opacity: 0.9;
+}
+
+.rings {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 4px 2px;
+}
+
+.ring-value {
+  fill: var(--numbers);
+  font-size: 11px;
+  font-weight: 600;
+  font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
