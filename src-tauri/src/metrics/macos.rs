@@ -35,8 +35,8 @@ impl Platform for MacPlatform {
                 .net_out
                 .saturating_add(raw_out.wrapping_sub(self.net_out as u32) as u64);
         } else {
-            self.net_in = raw_in;
-            self.net_out = raw_out;
+            self.net_in = u64::from(raw_in);
+            self.net_out = u64::from(raw_out);
             self.net_ready = true;
         }
         Some((self.net_in, self.net_out))
