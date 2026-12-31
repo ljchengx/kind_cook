@@ -1,0 +1,135 @@
+:root {
+  --navy: #071525;
+  --glass: rgba(7, 21, 37, 0.94);
+  --numbers: #d7eef8;
+  --download: #8fd4ee;
+  --upload: #e14b9a;
+  --cpu: #8fd4ee;
+  --gpu: #e14b9a;
+  --memory: #b7d7ea;
+  --track: #16324a;
+  --edge: rgba(143, 212, 238, 0.28);
+  --width: 220px;
+  --height: 248px;
+}
+
+* {
+  box-sizing: border-box;
+  user-select: none;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  width: var(--width);
+  height: var(--height);
+  background: transparent;
+  overflow: hidden;
+}
+
+.glass {
+  width: var(--width);
+  height: var(--height);
+  padding: 22px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background:
+    radial-gradient(120px 80px at 50% 0%, rgba(143, 212, 238, 0.16), transparent 70%),
+    linear-gradient(180deg, rgba(22, 50, 74, 0.35), transparent 46%),
+    var(--glass);
+  border: 1px solid var(--edge);
+  box-shadow:
+    inset 0 1px 0 rgba(215, 238, 248, 0.18),
+    inset 0 0 0 1px rgba(7, 21, 37, 0.35);
+  color: var(--numbers);
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+}
+
+.speeds {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.download {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  line-height: 1;
+}
+
+.download-value {
+  color: var(--download);
+  font-size: 42px;
+  font-weight: 600;
+  letter-spacing: -0.045em;
+  font-variant-numeric: tabular-nums;
+}
+
+.download-unit {
+  color: var(--numbers);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  opacity: 0.78;
+}
+
+.upload {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--upload);
+  line-height: 1;
+}
+
+.upload-mark {
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  opacity: 0.9;
+}
+
+.upload-value {
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.upload-unit {
+  font-size: 11px;
+  opacity: 0.88;
+}
+
+.rings {
+  display: flex;
+  justify-content: space-between;
+  padding: 10px 2px 0;
+  border-top: 1px solid rgba(143, 212, 238, 0.12);
+}
+
+.meter {
+  width: 58px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+.meter-label {
+  color: var(--numbers);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  opacity: 0.82;
+}
+
+.ring-value {
+  fill: var(--numbers);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+}
